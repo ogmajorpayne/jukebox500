@@ -1,0 +1,130 @@
+local speaker = peripheral.find("speaker")
+if not speaker then
+    error("No speaker attached!")
+end
+
+local http = http or nil
+if not http then
+    error("HTTP API must be enabled in ComputerCraft config!")
+end
+
+-- CONFIG
+local GITHUB_USER = "your_username"
+local REPO = "your_repo"
+local BRANCH = "main"
+local MUSIC_PATH = "music"
+local REFRESH_INTERVAL = 60
+local SHUFFLE = false
+
+-- STATE
+local playlist = {}
+local currentIndex = 1
+
+-- Auto-update jukebox
+local function updateSelf()
+    local url = ("https://raw.githubusercontent.com/%s/%s/%s/jukebox.lua"):format(GITHUB_USER, REPO, BRANCH)
+    local res = http.get(url, {["User-Agent"]="CC-Tweaked"})
+    if res then
+        local f = fs.open("jukebox.lua", "w")
+        f.write(res.readAll())
+        f.close()
+        res.close()
+        print("🔄 Updated jukebox.lua")
+    end
+end
+
+-- Fetch playlist
+local function fetchPlaylist()
+    local url = ("https://api.github.com/repos/%s/%s/contents/%s?ref=%s"):format(GITHUB_USER, REPO, MUSIC_PATH, BRANCH)
+    local res = http.get(url, {["User-Agent"]="CC-Tweaked"})
+    if not res then
+        print("⚠️ Failed to fetch playlist")
+        return
+    end
+    local data = textutils.unserializeJSON(res.readAll())
+    res.close()
+    if not data then return end
+
+    local newPlaylist = {}
+    for _, file in ipairs(data) do
+        if file.name:match("%.dfpwm$") then
+            table.insert(newPlaylist, {name = file.name, url = file.download_url})
+        end
+    end
+    if #newPlaylist > 0 then
+        playlist = newPlaylist
+        print("🎵 Playlist updated (" .. #playlist .. " songs)")
+    end
+end
+
+-- Play song
+local function playSong(song)
+    print("▶ Playing: " .. song.name)
+    local res = http.get(song.url, {["User-Agent"]="CC-Tweaked"})
+    if not res then
+        print("⚠️ Failed to download " .. song.name)
+        return
+    end
+    local decoder = require("cc.audio.dfpwm").make_decoder()
+    for chunk in res.readAll():gmatch(".+") do
+        local buffer = decoder(chunk)
+        while not speaker.playAudio(buffer) do
+            os.pullEvent("speaker_audio_empty")
+        end
+    end
+    res.close()
+end
+
+-- Jukebox loop
+local function jukebox()
+    while true do
+        if #playlist == 0 then
+            print("⏳ No songs, refreshing...")
+            fetchPlaylist()
+            sleep(REFRESH_INTERVAL)
+        else
+            local song = playlist[currentIndex]
+            playSong(song)
+            if SHUFFLE then
+                currentIndex = math.random(1, #playlist)
+            else
+                currentIndex = (currentIndex % #playlist) + 1
+            end
+        end
+    end
+end
+
+-- Command interface
+local function commandListener()
+    while true do
+        term.write("> ")
+        local cmd = read()
+        if cmd == "skip" then
+            currentIndex = (currentIndex % #playlist) + 1
+            print("⏭ Skipping...")
+        elseif cmd == "shuffle" then
+            SHUFFLE = not SHUFFLE
+            print("🔀 Shuffle " .. (SHUFFLE and "ON" or "OFF"))
+        elseif cmd == "refresh" then
+            fetchPlaylist()
+        elseif cmd == "update" then
+            updateSelf()
+        elseif cmd == "list" then
+            for i, song in ipairs(playlist) do
+                print(i .. ". " .. song.name)
+            end
+        else
+            print("Commands: skip | shuffle | refresh | update | list")
+        end
+    end
+end
+
+-- Startup
+fetchPlaylist()
+updateSelf()
+parallel.waitForAny(jukebox, commandListener, function()
+    while true do
+        sleep(REFRESH_INTERVAL)
+        fetchPlaylist()
+    end
+end)
